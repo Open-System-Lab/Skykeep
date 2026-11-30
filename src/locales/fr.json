@@ -989,6 +989,10 @@
       "titleMany": "Supprimer {count} rappels terminés ?",
       "body": "Ils sont placés dans Suppressions récentes sur votre iPhone, iPad et Mac, et y restent 30 jours.",
       "none": "Aucun rappel terminé n’est aussi ancien."
+    },
+    "undo": {
+      "deleted": "« {title} » supprimé",
+      "undo": "Annuler"
     }
   },
   "calendar": {
@@ -1627,7 +1631,8 @@
       "resetZoom": "Réinitialiser le zoom",
       "playAVideoOrLivePhoto": "Lire une vidéo ou une Live Photo",
       "closeTheViewer": "Fermer la visionneuse",
-      "floatOnTop": "Garder la fenêtre au premier plan"
+      "floatOnTop": "Garder la fenêtre au premier plan",
+      "undoTheLastDeletion": "Annuler la dernière suppression"
     }
   },
   "downloads": {

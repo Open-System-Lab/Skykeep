@@ -989,6 +989,10 @@
       "titleMany": "Hapus {count} Pengingat Selesai?",
       "body": "Pengingat dipindahkan ke Baru Dihapus di iPhone, iPad, dan Mac Anda, dan disimpan di sana selama 30 hari.",
       "none": "Tidak ada pengingat selesai yang selama itu."
+    },
+    "undo": {
+      "deleted": "“{title}” dihapus",
+      "undo": "Urungkan"
     }
   },
   "calendar": {
@@ -1627,7 +1631,8 @@
       "resetZoom": "Atur ulang zoom",
       "playAVideoOrLivePhoto": "Putar video atau Live Photo",
       "closeTheViewer": "Tutup penampil",
-      "floatOnTop": "Selalu tampilkan jendela di atas"
+      "floatOnTop": "Selalu tampilkan jendela di atas",
+      "undoTheLastDeletion": "Urungkan penghapusan terakhir"
     }
   },
   "downloads": {

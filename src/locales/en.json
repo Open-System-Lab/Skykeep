@@ -989,6 +989,10 @@
       "titleMany": "Delete {count} Completed Reminders?",
       "body": "They go to Recently Deleted on your iPhone, iPad and Mac, and are kept there for 30 days.",
       "none": "No completed reminders are that old."
+    },
+    "undo": {
+      "deleted": "Deleted “{title}”",
+      "undo": "Undo"
     }
   },
   "calendar": {
@@ -1627,7 +1631,8 @@
       "resetZoom": "Reset zoom",
       "playAVideoOrLivePhoto": "Play a video or Live Photo",
       "closeTheViewer": "Close the viewer",
-      "floatOnTop": "Float the window on top"
+      "floatOnTop": "Float the window on top",
+      "undoTheLastDeletion": "Undo the last deletion"
     }
   },
   "downloads": {
