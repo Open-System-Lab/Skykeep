@@ -388,6 +388,8 @@
     <string name="photos_show_hidden">Show Hidden</string>
     <string name="photos_show_hidden_detail">Hidden photos stay hidden until you unlock them.</string>
     <string name="photos_upload_unreadable">These couldn\'t be read to upload.</string>
+    <string name="photos_upload_without_names">Uploading without their original names and places.</string>
+    <string name="photos_upload_without_places">Uploading without the places they were taken.</string>
     <string name="photos_not_changed">Photos couldn\'t be changed.</string>
     <string name="photos_cancel_selection">Cancel selection</string>
     <string name="photos_upload">Upload</string>

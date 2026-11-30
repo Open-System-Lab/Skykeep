@@ -337,6 +337,8 @@
     <string name="photos_show_hidden">Ausgeblendete anzeigen</string>
     <string name="photos_show_hidden_detail">Ausgeblendete Fotos bleiben verborgen, bis du sie entsperrst.</string>
     <string name="photos_upload_unreadable">Diese Objekte konnten zum Hochladen nicht gelesen werden.</string>
+    <string name="photos_upload_without_names">Wird ohne ursprüngliche Namen und Orte hochgeladen.</string>
+    <string name="photos_upload_without_places">Wird ohne die Aufnahmeorte hochgeladen.</string>
     <string name="photos_not_changed">Die Fotos konnten nicht geändert werden.</string>
     <string name="photos_cancel_selection">Auswahl aufheben</string>
     <string name="photos_upload">Hochladen</string>

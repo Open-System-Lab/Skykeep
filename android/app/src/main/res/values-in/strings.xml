@@ -327,6 +327,8 @@
     <string name="photos_show_hidden">Tampilkan yang Tersembunyi</string>
     <string name="photos_show_hidden_detail">Foto tersembunyi tetap tersembunyi sampai Anda membukanya.</string>
     <string name="photos_upload_unreadable">Item ini tidak dapat dibaca untuk diunggah.</string>
+    <string name="photos_upload_without_names">Mengunggah tanpa nama asli dan lokasinya.</string>
+    <string name="photos_upload_without_places">Mengunggah tanpa lokasi pengambilannya.</string>
     <string name="photos_not_changed">Foto tidak dapat diubah.</string>
     <string name="photos_cancel_selection">Batalkan pilihan</string>
     <string name="photos_upload">Unggah</string>

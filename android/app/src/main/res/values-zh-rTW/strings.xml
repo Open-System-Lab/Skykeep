@@ -327,6 +327,8 @@
     <string name="photos_show_hidden">顯示已隱藏的項目</string>
     <string name="photos_show_hidden_detail">已隱藏的照片在你解鎖前會保持隱藏。</string>
     <string name="photos_upload_unreadable">無法讀取這些項目來上傳。</string>
+    <string name="photos_upload_without_names">正在上傳，不含原始名稱和拍攝地點。</string>
+    <string name="photos_upload_without_places">正在上傳，不含拍攝地點。</string>
     <string name="photos_not_changed">無法更改照片。</string>
     <string name="photos_cancel_selection">取消選取</string>
     <string name="photos_upload">上傳</string>

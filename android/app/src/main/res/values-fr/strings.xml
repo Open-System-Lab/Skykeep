@@ -337,6 +337,8 @@
     <string name="photos_show_hidden">Afficher les photos masquées</string>
     <string name="photos_show_hidden_detail">Les photos masquées le restent tant que vous ne les déverrouillez pas.</string>
     <string name="photos_upload_unreadable">Ces éléments n’ont pas pu être lus pour l’envoi.</string>
+    <string name="photos_upload_without_names">Envoi sans leurs noms d’origine ni leurs lieux.</string>
+    <string name="photos_upload_without_places">Envoi sans les lieux de prise de vue.</string>
     <string name="photos_not_changed">Les photos n’ont pas pu être modifiées.</string>
     <string name="photos_cancel_selection">Annuler la sélection</string>
     <string name="photos_upload">Envoyer</string>
