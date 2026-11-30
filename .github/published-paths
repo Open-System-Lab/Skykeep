@@ -16,7 +16,7 @@ docs/media/.*
 docs/cli\.md
 docs/dbus\.md
 (\.gitignore|\.gitleaks\.toml|\.gitleaksignore)
-(ARCHITECTURE|README|SECURITY|PRIVACY)\.md
+(ARCHITECTURE|README|SECURITY|PRIVACY|CODE_SIGNING_POLICY)\.md
 LICENSE
 (Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|about\.toml|deny\.toml)
 (package\.json|package-lock\.json|tsconfig\.json|vite\.config\.ts|index\.html)
