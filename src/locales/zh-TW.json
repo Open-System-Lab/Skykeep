@@ -205,6 +205,7 @@
     "dark": "深色",
     "language": "語言",
     "firstDayOfWeek": "每週起始日",
+    "defaultCalendar": "預設行事曆",
     "daysPerWeek": "每週天數",
     "dayStartsAt": "一天開始於",
     "dayEndsAt": "一天結束於",

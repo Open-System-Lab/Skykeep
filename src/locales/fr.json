@@ -205,6 +205,7 @@
     "dark": "Sombre",
     "language": "Langue",
     "firstDayOfWeek": "Premier jour de la semaine",
+    "defaultCalendar": "Calendrier par défaut",
     "daysPerWeek": "Jours par semaine",
     "dayStartsAt": "Début de la journée",
     "dayEndsAt": "Fin de la journée",

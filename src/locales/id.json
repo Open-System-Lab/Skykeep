@@ -205,6 +205,7 @@
     "dark": "Gelap",
     "language": "Bahasa",
     "firstDayOfWeek": "Hari Pertama dalam Seminggu",
+    "defaultCalendar": "Kalender Default",
     "daysPerWeek": "Hari per Minggu",
     "dayStartsAt": "Hari Dimulai Pukul",
     "dayEndsAt": "Hari Berakhir Pukul",
