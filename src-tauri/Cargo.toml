@@ -87,6 +87,8 @@ windows = { version = "0.62", features = [
     # The system's accent colour, for Settings › Accent Colour › Desktop (appearance.rs).
     "UI",
     "UI_ViewManagement",
+    # Each window's title bar drawn without its icon (appearance.rs, plain_title_bar).
+    "Win32_UI_Controls",
     # Windows Hello for the Hidden album (hello.rs): the consent verifier, owned by our window.
     "Foundation",
     "Security_Credentials_UI",
