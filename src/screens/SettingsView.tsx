@@ -49,6 +49,7 @@ import {
   storedEverywhere,
   type AccentChoice,
 } from "../lib/look";
+import { chooseThemeFile, onThemes, storedThemeFile, themeAdjustments, themeDrawn, themesFound, watchThemes, type Note } from "../lib/themes";
 import { onZoom, stepZoom, storedZoom, ZOOM_STEPS } from "../lib/zoom";
 import remindersIcon from "../assets/apps/reminders.svg";
 import driveIcon from "../assets/apps/drive.svg";
@@ -997,7 +998,7 @@ export function SettingsView({ onSignOut }: { onSignOut: (keep: boolean) => Prom
                   ))}
                 </div>
               </div>
-              <AccentRows />
+              <ThemeRow />
               <BlackRow />
               <ZoomRow />
               <LanguageRow />
@@ -1214,44 +1215,123 @@ function Pane({
 }
 
 /** Interface language: the system's preferred language, or one chosen here. */
+
 /**
- * The accent colour: Skykeep's own (each app's), or the desktop's — Kestrel's wallpaper colour,
- * GNOME's, KDE's, Windows' — with its shades worked out so text in it stays readable (look.ts).
- * Notes and Calendar keep their own colours unless the accent is asked for there too.
+ * The look, as one choice (lib/look.ts, lib/themes.ts, docs/theming.md): Skykeep's own; Match
+ * Desktop, the accent the desktop publishes (Kestrel's wallpaper colour, GNOME's, KDE's,
+ * Windows'), followed live; or a theme file, a whole palette, from the themes folder (Kestrel
+ * can write one too). Two rows used to ask this, Theme and Accent Colour, and it was unclear
+ * how they combined. The folder is read again every two seconds while Settings is open, so a
+ * theme being made shows as it is saved; what a theme's colours needed moving to read, and
+ * what in it was left out, is said beneath it.
  */
-function AccentRows() {
-  const [choice, choose] = useState<AccentChoice>(storedAccent);
+// A value no theme file can have: a file's name never holds a slash.
+const DESKTOP = "/desktop";
+/** A theme file's note, in the reader's language. */
+const said = (n: Note) => t(`settings.themeMsg.${n.code}`, n.params ?? {});
+function ThemeRow() {
+  const [file, setFile] = useState<string | null>(storedThemeFile);
+  const [accent, setAccentChoice] = useState<AccentChoice>(storedAccent);
   const [everywhere, chooseEverywhere] = useState(storedEverywhere);
-  const [accent, heard] = useState(desktopAccent);
+  const [desktop, heard] = useState(desktopAccent);
+  const [list, setList] = useState(themesFound);
+  const [openFailed, setOpenFailed] = useState<string | null>(null);
   useEffect(() => onDesktopAccent(() => heard(desktopAccent())), []);
-  const none = accent === null;
+  useEffect(() => {
+    const stop = onThemes(() => setList([...themesFound()]));
+    const unwatch = watchThemes();
+    return () => {
+      stop();
+      unwatch();
+    };
+  }, []);
+  const value = accent === "desktop" ? DESKTOP : (file ?? "");
+  const current = file && accent !== "desktop" ? list.find((f) => f.file === file) : undefined;
+  const usable = list.filter((f) => f.drawn);
+  const drawn = current ? themeDrawn(current.file) : null;
+  const adjusted = drawn ? themeAdjustments(drawn) : [];
+  const warnings = current?.parsed.warnings ?? [];
+  const [open, setOpen] = useState(false);
+  let note: string | null = null;
+  let detail: string[] = [];
+  let trouble = false;
+  if (value === DESKTOP) {
+    if (desktop === null) note = t("settings.accentNone");
+  } else if (file && !current) {
+    note = t("settings.themeMissing", { file });
+    trouble = true;
+  } else if (current?.parsed.error) {
+    note = said(current.parsed.error);
+    trouble = true;
+  } else if (adjusted.length > 0) {
+    note = adjusted.length === 1 ? t("settings.themeAdjustedOne") : t("settings.themeAdjustedMany", { count: adjusted.length });
+    detail = adjusted.map((a) => `${a.key}: ${a.from} → ${a.to}`);
+  }
+  if (value !== DESKTOP && warnings.length > 0) {
+    const left = warnings.length === 1 ? t("settings.themeLeftOutOne") : t("settings.themeLeftOutMany", { count: warnings.length });
+    note = note ? `${note}, ${left}` : left;
+    detail = [...detail, ...warnings.map(said)];
+  }
+  if (openFailed) {
+    note = openFailed;
+    trouble = true;
+  }
+  const choose = (v: string) => {
+    if (v === DESKTOP) {
+      setFile(null);
+      chooseThemeFile(null);
+      setAccentChoice("desktop");
+      setAccent("desktop");
+    } else {
+      setAccentChoice("skykeep");
+      setAccent("skykeep");
+      setFile(v || null);
+      chooseThemeFile(v || null);
+    }
+  };
   return (
     <>
       <div className="settings-row">
         <span className="settings-label settings-stack">
-          {t("settings.accentColour")}
-          {choice === "desktop" && none && <span className="settings-hint">{t("settings.accentNone")}</span>}
+          {t("settings.theme")}
+          {note && <span className={`settings-hint${trouble ? " is-trouble" : ""}`}>{note}</span>}
+          {detail.length > 0 && open && (
+            <ul className="settings-hint theme-details">
+              {detail.map((d) => (
+                <li key={d}>{d}</li>
+              ))}
+            </ul>
+          )}
         </span>
-        <div className="segmented" role="group" aria-label={t("settings.accentColour")}>
-          {(["skykeep", "desktop"] as const).map((opt) => (
-            <button
-              key={opt}
-              className="segment"
-              aria-pressed={choice === opt}
-              onClick={() => {
-                choose(opt);
-                setAccent(opt);
-              }}
-            >
-              {opt === "desktop" && accent && (
-                <span className="accent-swatch" style={{ background: `rgb(${accent.join(" ")})` }} aria-hidden="true" />
-              )}
-              {opt === "skykeep" ? t("settings.accentSkykeep") : t("settings.accentDesktop")}
-            </button>
-          ))}
-        </div>
+        {detail.length > 0 && (
+          <button className="quiet" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {t("settings.themeDetails")}
+          </button>
+        )}
+        <button
+          className="quiet"
+          onClick={() => {
+            setOpenFailed(null);
+            void import("@tauri-apps/api/core")
+              .then(({ invoke }) => invoke("themes_open"))
+              .catch((e) => setOpenFailed(messageOf(e)));
+          }}
+        >
+          {t("settings.themesFolder")}
+        </button>
+        <Picker
+          label={t("settings.theme")}
+          value={value}
+          onChange={choose}
+          options={[
+            { value: "", label: t("settings.themeSkykeep") },
+            { value: DESKTOP, label: t("settings.themeDesktop") },
+            ...usable.map((f) => ({ value: f.file, label: (f.parsed.theme ?? f.drawn)!.name })),
+            ...(file && value !== DESKTOP && !usable.some((f) => f.file === file) ? [{ value: file, label: file }] : []),
+          ]}
+        />
       </div>
-      {choice === "desktop" && (
+      {value === DESKTOP && (
         <div className="settings-row">
           <span className="settings-label settings-stack">
             {t("settings.accentEverywhere")}
