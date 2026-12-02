@@ -34,6 +34,7 @@ use quince_backup::folder_download;
 mod grants;
 mod guard;
 mod hello;
+mod hour_cycle;
 mod intake;
 mod launcher;
 /// The library behind one lock: shared with the phone's engine (crates/quince-sync).
@@ -7664,10 +7665,16 @@ fn main() {
         // and redrew a moment after with LC_TIME's (Monday for en_GB), a visible flip.
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("time-locale")
+                // And its clock, 12- or 24-hour (hour_cycle.rs), for the same reason: Calendar's
+                // first frame is in the desktop's clock, not the language's.
                 .js_init_script(format!(
-                    "window.__timeLocale = {};",
+                    "window.__timeLocale = {}; window.__hourCycle = {};",
                     serde_json::to_string(&appearance::system_time_locale())
-                        .unwrap_or_else(|_| "null".into())
+                        .unwrap_or_else(|_| "null".into()),
+                    serde_json::to_string(
+                        &hour_cycle::system_now().map(hour_cycle::HourCycle::name)
+                    )
+                    .unwrap_or_else(|_| "null".into())
                 ))
                 .build(),
         )
@@ -8015,6 +8022,14 @@ fn main() {
                 );
             }
             let mut library = opened.library;
+            // Settings' Time Format, for the alerts this side writes before any window loads.
+            hour_cycle::remember(
+                library
+                    .state(hour_cycle::CHOSEN_KEY)
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+            );
             keep_private(&dir);
             timing::mark("library open");
             adopt_writer(&mut library);
@@ -8027,6 +8042,7 @@ fn main() {
             // its task died, and nothing waiting was sent all session.
             outbox::start(app.handle().clone());
             appearance::watch(app.handle().clone());
+            hour_cycle::watch(app.handle().clone());
             // Skykeep's own updates: how it was installed decides whether it updates itself.
             app.manage(updates::Updates::new(
                 updates::this_install(app.handle()),
@@ -8172,6 +8188,8 @@ fn main() {
             appearance::system_contrast,
             appearance::system_accent,
             appearance::system_single_click,
+            hour_cycle::system_hour_cycle,
+            hour_cycle::time_format_set,
             themes::themes_read,
             frost::frost_state,
             frost::frost_choose,

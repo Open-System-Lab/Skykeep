@@ -1,5 +1,6 @@
 import { Fragment, createElement, useSyncExternalStore, type ReactNode } from "react";
 import en from "../locales/en.json" with { type: "json" };
+import { useHourCycle } from "./hourCycle.ts";
 
 /**
  * Every language the interface speaks, by BCP 47 tag, with its own name for the picker. Adding
@@ -192,8 +193,10 @@ export function rich(text: string): ReactNode {
   return createElement(Fragment, null, ...parts);
 }
 
-/** The language and `t`, redrawing the component when the language changes. */
+/** The language and `t`, redrawing the component when the language changes, or the clock its
+ * times are written in (Settings › Time Format, hourCycle.ts), which is the locale's too. */
 export function useI18n() {
   const lang = useSyncExternalStore(subscribeLanguage, activeLanguage, activeLanguage);
+  useHourCycle();
   return { t, lang, choice: storedLanguage(), setLanguage };
 }
