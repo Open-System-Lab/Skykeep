@@ -13,6 +13,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 quince-vfs = { path = "../crates/quince-vfs" }
 quince-record = { path = "../crates/quince-record" }
 sha2 = "0.10"
+# Report a Problem's zip (report.rs), written by hand rather than with the zip crate: the same
+# builds reqwest's decompression already compiles, so nothing new is built.
+flate2 = "1.1"
+crc32fast = "1.5"
 # Downloads, found before Tauri is up (crash.rs: a start that fails leaves its report there):
 # the same build Tauri resolves its own paths with.
 dirs = "7"
