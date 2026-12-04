@@ -16,6 +16,8 @@ mod alerts;
 mod appearance;
 mod apps;
 mod backup;
+#[cfg(target_os = "linux")]
+mod bus;
 mod cli;
 mod clipboard;
 mod contacts_cmds;
@@ -641,7 +643,7 @@ async fn note_pictures(
 #[tauri::command]
 async fn download_reveal(path: String, app: tauri::AppHandle) -> UiResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
+    let downloads = downloads(&app)?;
     let downloads = std::fs::canonicalize(&downloads).map_err(|e| e.to_string())?;
     let file =
         std::fs::canonicalize(&path).map_err(|_| "That file isn’t there any more.".to_string())?;
@@ -660,7 +662,10 @@ async fn download_reveal(path: String, app: tauri::AppHandle) -> UiResult<()> {
 #[tauri::command]
 async fn diagnostics_save(app: tauri::AppHandle, data: State<'_, Data>) -> UiResult<String> {
     let out = diagnostic_text(&app, &data, true).await?;
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let dir = downloads(&app)?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
     let path = dir.join(format!(
         "Skykeep diagnostics {}.txt",
         jiff::Zoned::now().strftime("%Y-%m-%d %H.%M")
@@ -722,9 +727,12 @@ async fn diagnostic_text(app: &tauri::AppHandle, data: &Data, crashes: bool) -> 
         Vec::new()
     };
     if !recent.is_empty() {
+        // A crash's text can quote the home folder, the user's name and a file it was working
+        // on: taken out as Report a Problem takes them out of the same reports.
+        let person = report::Scrub::here(app);
         let _ = writeln!(out, "\nLatest crashes ({}):", recent.len());
         for c in &recent {
-            let _ = writeln!(out, "\n{}", scrub_lines(c, &scrub));
+            let _ = writeln!(out, "\n{}", person.text(&scrub_lines(c, &scrub)));
         }
     }
     Ok(out)
@@ -753,7 +761,7 @@ async fn report_prepare(
 #[tauri::command]
 async fn report_save(app: tauri::AppHandle) -> UiResult<report::Saved> {
     use tauri_plugin_opener::OpenerExt;
-    let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
+    let downloads = downloads(&app)?;
     let version = app.package_info().version.to_string();
     let facts = system::facts(&app).await;
     let fact = |label: &str| {
@@ -4098,40 +4106,6 @@ async fn note_export_markdown(
         .map_err(|e| format!("Could not save it there: {e}"))
 }
 
-/// Set one paragraph of a note: `style` from the Aa menu, or `checked` for a checklist tick.
-#[tauri::command]
-async fn note_paragraph(
-    guid: String,
-    start: u64,
-    style: Option<u64>,
-    checked: Option<bool>,
-    // The line's text as it was shown, so a tick cannot land on a line that moved there.
-    expect: Option<String>,
-    auth: State<'_, Auth>,
-    data: State<'_, Data>,
-) -> UiResult<()> {
-    use quince_icloud::ckdocument::ParagraphChange;
-    let change = match (style, checked) {
-        (Some(s), _) => ParagraphChange::Style(s),
-        (None, Some(c)) => ParagraphChange::Checked(c),
-        (None, None) => return Ok(()),
-    };
-    let (http, root, params) = cloudkit_context(&auth).await?;
-    let note = note_by_guid(&data, &guid).await?;
-    quince_icloud::notes::set_paragraph_cloudkit(
-        &http,
-        &root,
-        params.clone(),
-        &note,
-        start,
-        change,
-        expect.as_deref(),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    settle(resync_notes(&http, &root, params, &data).await)
-}
-
 /// How a note's text is set — Apple's attribute runs, in order — as stored at the last sync.
 #[tauri::command]
 async fn note_runs(guid: String, data: State<'_, Data>) -> UiResult<serde_json::Value> {
@@ -4735,10 +4709,7 @@ async fn contacts_export(
         quince_icloud::contacts::export_vcards(&http, &root, params, &tokens, &guids, &file_name)
             .await
             .map_err(|e| e.to_string())?;
-    let downloads = app
-        .path()
-        .download_dir()
-        .map_err(|_| "Couldn't find your Downloads folder.".to_string())?;
+    let downloads = downloads(&app)?;
     // A name fit for a file: no folders, streams or devices smuggled in, never empty.
     let clean = if file_name.trim().trim_end_matches(".vcf").is_empty() {
         "iCloud vCards.vcf"
@@ -5006,10 +4977,7 @@ async fn drive_download(
             (client.http().clone(), root, client.service_params())
         };
 
-        let downloads = app
-            .path()
-            .download_dir()
-            .map_err(|_| "Couldn't find your Downloads folder.".to_string())?;
+        let downloads = downloads(&app)?;
         // The name is whoever shared the folder's to choose (a `..\\` or a `C:` in it would reach
         // out of Downloads on Windows): saved as one plain name in Downloads, or not at all.
         tokio::fs::create_dir_all(&downloads)
@@ -5061,8 +5029,11 @@ struct UnfinishedDownload {
 
 /// Downloads into Downloads that did not finish — cancelled, stopped short, or cut off by
 /// quitting — oldest first.
+///
+/// Async, so its disk reads (the journal, each saved path) run off the main thread, where a
+/// slow or disconnected Downloads volume would hold every window still.
 #[tauri::command]
-fn drive_downloads_unfinished(app: tauri::AppHandle) -> Vec<UnfinishedDownload> {
+async fn drive_downloads_unfinished(app: tauri::AppHandle) -> Vec<UnfinishedDownload> {
     let running = downloads_by_key()
         .lock()
         .map(|k| k.clone())
@@ -5088,7 +5059,7 @@ fn drive_downloads_unfinished(app: tauri::AppHandle) -> Vec<UnfinishedDownload> 
 /// Let an unfinished download go: it is no longer offered, and downloading the same again
 /// starts afresh. What it saved stays where it is.
 #[tauri::command]
-fn drive_download_forget(app: tauri::AppHandle, key: String) {
+async fn drive_download_forget(app: tauri::AppHandle, key: String) {
     download_journal(&app).forget(&key);
 }
 
@@ -5131,10 +5102,7 @@ async fn drive_download_items(
             .service_url("docws")
             .ok_or("Apple hasn't offered downloads for this account.")?
     };
-    let downloads = app
-        .path()
-        .download_dir()
-        .map_err(|_| "Couldn't find your Downloads folder.".to_string())?;
+    let downloads = downloads(&app)?;
     tokio::fs::create_dir_all(&downloads)
         .await
         .map_err(|e| e.to_string())?;
@@ -5844,31 +5812,6 @@ async fn drive_delete(
     Ok(removed)
 }
 
-/// Duplicate a file into its own folder, named as Finder names a copy.
-#[tauri::command]
-async fn drive_duplicate(
-    drivewsid: String,
-    auth: State<'_, Auth>,
-    data: State<'_, Data>,
-) -> UiResult<()> {
-    let item = {
-        let library = data.0.lock().await;
-        library
-            .drive_item(&drivewsid)
-            .map_err(|e| e.to_string())?
-            .ok_or("That item is no longer in the local library.")?
-    };
-    let (http, drivews, docws, params) = drive_hosts(&auth).await?;
-    quince_icloud::drive::duplicate(&http, &docws, &drivews, params.clone(), &item)
-        .await
-        .map_err(|e| e.to_string())?;
-    let parent = item
-        .parent_id
-        .as_deref()
-        .unwrap_or(quince_core::drive::ROOT);
-    settle(resync_drive_folder(&http, &drivews, params, &data, parent).await)
-}
-
 /// Drive's two hosts — `drivews` lists and writes, `docws` copies — and what goes with them.
 async fn drive_hosts(
     auth: &State<'_, Auth>,
@@ -6181,30 +6124,6 @@ async fn drive_recents(auth: State<'_, Auth>) -> UiResult<Vec<quince_icloud::dri
         (client.http().clone(), root, client.service_params())
     };
     quince_icloud::drive::recents(&http, &root, params)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Recover an item from Recently Deleted to where it was.
-#[tauri::command]
-async fn drive_put_back(
-    item: quince_core::drive::DriveItem,
-    auth: State<'_, Auth>,
-) -> UiResult<()> {
-    let (http, root, params) = drive_context(&auth).await?;
-    quince_icloud::drive::put_back(&http, &root, params, &item)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Delete an item in Recently Deleted for good. The interface asks first.
-#[tauri::command]
-async fn drive_delete_forever(
-    item: quince_core::drive::DriveItem,
-    auth: State<'_, Auth>,
-) -> UiResult<()> {
-    let (http, root, params) = drive_context(&auth).await?;
-    quince_icloud::drive::delete_forever(&http, &root, params, &item)
         .await
         .map_err(|e| e.to_string())
 }
@@ -6562,7 +6481,7 @@ async fn contact_photo(
     let crop = photo.crop.as_deref().and_then(quince_media::Crop::parse);
     let drawn = tokio::task::spawn_blocking(move || quince_media::avatar(&bytes, crop, AVATAR_PX))
         .await?
-        .map_err(|e| format!("that picture could not be read: {e}"))?;
+        .map_err(|e| Unreadable(format!("that picture could not be read: {e}")))?;
 
     if let Some(path) = &cached {
         if let Some(parent) = path.parent() {
@@ -6578,9 +6497,38 @@ async fn contact_photo(
     })
 }
 
+/// A contact's picture that came but cannot be drawn: the same bytes will not read any better
+/// next time.
+#[derive(Debug)]
+struct Unreadable(String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// Whether a picture failed for good: Apple no longer has it, or what it sent cannot be drawn.
+/// Anything else — offline, a lapsed session, a busy server — passes, and it is asked again.
+fn lasting_failure(e: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    e.is::<Unreadable>()
+        || matches!(
+            e.downcast_ref::<quince_icloud::Error>(),
+            Some(quince_icloud::Error::NotFound)
+        )
+}
+
+/// The pictures, by contact and signature, that failed for good this run: warming after every
+/// sync pass asked Apple for each of them again, every few minutes, for as long as the app ran.
+/// A new picture (a new signature) is tried afresh.
+static FACES_FAILED: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// Fetch, in the background, every contact photo not yet on disk, so a face is already here
 /// when its row is drawn rather than fetched from Apple as it scrolls into view. Three at a
-/// time; one that fails is simply tried again after the next sync.
+/// time; one that fails is tried again after the next sync, unless it failed for good.
 pub fn warm_contact_photos(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         // Who has a picture, and which — not every card whole with every method, under the
@@ -6592,21 +6540,28 @@ pub fn warm_contact_photos(app: tauri::AppHandle) {
             .await
             .unwrap_or_default();
         let dir = state_dir(&app);
-        let wanted: Vec<String> = tauri::async_runtime::spawn_blocking(move || {
+        let wanted: Vec<(String, String)> = tauri::async_runtime::spawn_blocking(move || {
+            let failed = FACES_FAILED.lock().map(|f| f.clone()).unwrap_or_default();
             pictured
                 .into_iter()
+                .filter(|face| !failed.contains(face))
                 .filter(|(guid, sig)| !photo_path(&dir, guid, sig).exists())
-                .map(|(guid, _)| guid)
                 .collect()
         })
         .await
         .unwrap_or_default();
         use futures_util::StreamExt;
         futures_util::stream::iter(wanted)
-            .for_each_concurrent(3, |guid| {
+            .for_each_concurrent(3, |face| {
                 let app = app.clone();
                 async move {
-                    let _ = contact_photo(&app, &guid).await;
+                    if let Err(e) = contact_photo(&app, &face.0).await {
+                        if lasting_failure(e.as_ref()) {
+                            if let Ok(mut failed) = FACES_FAILED.lock() {
+                                failed.insert(face);
+                            }
+                        }
+                    }
                 }
             })
             .await;
@@ -7031,6 +6986,13 @@ fn wind_down(app: &tauri::AppHandle) {
         for w in app.webview_windows().values() {
             w.hide().ok();
         }
+        // The quick exit skips the tray's own removal: on Windows its icon stayed in the
+        // notification area, dead, until the pointer passed over it. Hidden now, it is gone.
+        // (On Linux the tray is ksni's, which goes with the process's D-Bus connection.)
+        #[cfg(not(target_os = "linux"))]
+        if let Some(tray) = app.tray_by_id("quince") {
+            tray.set_visible(false).ok();
+        }
         cpu::stop();
         mount::release_within(Duration::from_secs(3));
     }
@@ -7137,7 +7099,7 @@ fn make_main(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     // See-through when this run's windows are frosted (frost.rs): decided as it is made.
     let frosted = frost::make(app, "main");
     let window = match tauri::WebviewWindowBuilder::from_config(app, &config)
-        .map(|b| crash::window(b.transparent(frosted), app))
+        .map(|b| b.transparent(frosted))
         .and_then(tauri::WebviewWindowBuilder::build)
     {
         Ok(window) => window,
@@ -7292,21 +7254,17 @@ fn tray_reachable(app: &tauri::AppHandle) -> bool {
 /// asked, `Some(false)` when no watcher, or no host behind it, is there.
 #[cfg(target_os = "linux")]
 fn status_notifier_host() -> Option<bool> {
-    let bus = zbus::blocking::connection::Builder::session()
-        .ok()?
-        .method_timeout(Duration::from_secs(1))
-        .build()
-        .ok()?;
-    let reply = bus.call_method(
-        Some("org.kde.StatusNotifierWatcher"),
+    let reply = bus::call_blocking(
+        "org.kde.StatusNotifierWatcher",
         "/StatusNotifierWatcher",
-        Some("org.freedesktop.DBus.Properties"),
+        "org.freedesktop.DBus.Properties",
         "Get",
         &(
             "org.kde.StatusNotifierWatcher",
             "IsStatusNotifierHostRegistered",
         ),
-    );
+        Duration::from_secs(1),
+    )?;
     let reply = match reply {
         Ok(reply) => reply,
         // No watcher on the bus at all: nothing shows tray icons here.
@@ -7722,6 +7680,287 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The Downloads folder: the system's, or where it names none (crash.rs `downloads_fallback`),
+/// the one in the home folder.
+pub fn downloads(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .download_dir()
+        .ok()
+        .or_else(crash::downloads_fallback)
+        .ok_or_else(|| "Couldn't find your Downloads folder.".to_string())
+}
+
+/// Every command the windows can call, named once: the invoke handler is made from this list
+/// (`main`), and so is the test that keeps each command's future small (`command_futures`).
+macro_rules! with_commands {
+    ($($then:tt)*) => {
+        $($then)*![
+                data_access::data_access_status,
+                data_access::data_access_ask,
+                account_refresh,
+                grants::pick_open,
+                grants::pick_save,
+                export::library_export_start,
+                export::library_export_cancel,
+                export::library_export_reveal,
+                outbox::outbox_status,
+                outbox::outbox_resend,
+                outbox::outbox_discard,
+                outbox::outbox_wake,
+                appearance::system_contrast,
+                appearance::system_accent,
+                appearance::system_single_click,
+                hour_cycle::system_hour_cycle,
+                hour_cycle::time_format_set,
+                themes::themes_read,
+                frost::frost_state,
+                frost::frost_choose,
+                themes::themes_stamp,
+                themes::themes_open,
+                appearance::window_theme,
+                appearance::window_zoom,
+                network_reach,
+                updates::update_status,
+                updates::update_check,
+                updates::update_apply,
+                updates::update_later,
+                updates::update_auto_set,
+                updates::update_typing,
+                apps::window_flushed,
+                auth_status,
+                auth_resume,
+                auth_sign_in,
+                auth_submit_code,
+                auth_two_factor_options,
+                auth_resend_code,
+                auth_request_code,
+                auth_send_sms,
+                auth_submit_sms_code,
+                auth_sign_out,
+                account_unsent,
+                download_record,
+                search_everything,
+                apps::app_open,
+                apps::settings_open,
+                launcher::launcher_summary,
+                apps::app_reveal,
+                intake::intake_pending,
+                backup::backup_status,
+                backup::backup_set,
+                backup::backup_set_shared,
+                backup::free_up_plan,
+                backup::free_up_start,
+                backup::free_up_stop,
+                backup::free_up_drive_plan,
+                backup::free_up_drive_start,
+                backup::backup_reveal,
+                intake::intake_capture_close,
+                intake::intake_open_main,
+                login::login_item_status,
+                settings::local_storage,
+                settings::local_storage_clear,
+                settings::alerts_shown,
+                mount::drive_kept,
+                mount::drive_keep,
+                login::login_item_set,
+                login::login_start_in_tray_set,
+                account_services,
+                account_info,
+                settings_get,
+                settings_set,
+                language_set,
+                sync_all,
+                sync_some,
+                sync_status,
+                calendar_sync,
+                calendar_events,
+                event_save,
+                event_alerts,
+                event_guests,
+                event_repeat,
+                calendar_set_default,
+                event_free,
+                event_delete,
+                calendar_create,
+                calendar_update,
+                calendar_delete,
+                calendar_list,
+                calendar_search,
+                calendar_subscriptions,
+                calendar_subscribe,
+                calendar_subscription_update,
+                calendar_unsubscribe,
+                dav::dav_accounts,
+                dav::dav_refresh,
+                dav::dav_remove,
+                dav::nextcloud_begin,
+                dav::nextcloud_reopen,
+                dav::nextcloud_finish,
+                dav::nextcloud_cancel,
+                dav::caldav_add,
+                calendar_subscription_refresh,
+                reminder_lists,
+                reminder_groups,
+                reminder_sections,
+                reminders_search,
+                reminder_counts,
+                reminders_in,
+                reminders_due_between,
+                reminder_create,
+                reminder_delete,
+                reminder_undelete,
+                reminders_completed_count,
+                reminder_clear_completed,
+                reminder_edit,
+                reminders_smart,
+                reminder_list_create,
+                reminder_list_rename,
+                reminder_list_delete,
+                reminder_list_colour,
+                reminder_list_sort,
+                reminder_reorder,
+                note_folders,
+                note_folder_create,
+                note_folder_rename,
+                note_folder_delete,
+                note_body,
+                note_row,
+                note_export_markdown,
+                note_runs,
+                note_table,
+                note_table_set_cell,
+                window_ready,
+                photos::photos_counts,
+                photos::photos_albums,
+                photos::photo_play,
+                mount::drive_folder_status,
+                mount::drive_folder_set,
+                mount::drive_folder_open,
+                mount::photos_folder_status,
+                mount::photos_folder_set,
+                mount::photos_folder_open,
+                photos::photo_video_turn,
+                photos::photo_video_zoom,
+                photos::photos_set_flag,
+                photos::photos_shared_albums,
+                photos::photos_library,
+                photos::photos_set_library,
+                photos::photos_unlock_hidden,
+                photos::photos_lock_hidden,
+                photos::photos_hello_available,
+                photos::photos_unlock_hidden_hello,
+                photos::photos_prepare,
+                photos::photos_index,
+                photos::photos_months,
+                photos::photos_page,
+                photos::photos_get,
+                photo_cache::photos_cache_status,
+                photo_cache::photos_cache_set,
+                video::video_base,
+                video::video_support,
+                window_tint,
+                window_fullscreen,
+                window_float,
+                window_float_possible,
+                photos::photos_upload,
+                photos::photos_upload_cancel,
+                photos::photos_album_create,
+                photos::photos_album_rename,
+                photos::photos_album_delete,
+                photos::photos_album_add,
+                photos::photos_album_remove,
+                photos::photo_set_text,
+                photos::photo_set_rating,
+                photos::photo_set_keywords,
+                photos::photo_open_map,
+                photos::photo_set_date,
+                photos::photo_download,
+                photos::photo_copy,
+                note_table_add_row,
+                note_table_remove,
+                note_attachment_info,
+                note_pictures,
+                note_attachment_open,
+                diagnostics_save,
+                diagnostics_record_start,
+                diagnostics_record_stop,
+                diagnostics_record_status,
+                report_prepare,
+                report_save,
+                download_reveal,
+                note_save,
+                note_create,
+                note_delete,
+                note_move,
+                note_pin,
+                notes_in,
+                notes_search,
+                note_counts,
+                contacts_list,
+                contacts_get,
+                contact_save,
+                contact_lists,
+                contacts_export,
+                contacts_import,
+                contact_me,
+                contact_set_me,
+                contact_list_write,
+                contact_delete,
+                contacts_cmds::contact_addresses,
+                contacts_cmds::contact_address_edit,
+                contacts_merge::contacts_duplicates,
+                contacts_merge::contacts_merge,
+                contacts_merge::contacts_merge_undo,
+                notes_cmds::note_unlock,
+                notes_cmds::note_lock_hint,
+                notes_cmds::note_lock_forget,
+                notes_cmds::note_attach_file,
+                notes_cmds::note_attach_preview,
+                notes_cmds::note_attach_enabled,
+                reminders_cmds::reminder_detail,
+                reminders_cmds::reminder_more,
+                reminders_cmds::reminders_ending,
+                reminders_cmds::reminder_marks,
+                reminders_cmds::reminder_extras,
+                reminders_cmds::reminder_tags,
+                reminders_cmds::reminders_tagged,
+                reminders_cmds::reminder_smart_lists,
+                reminders_cmds::reminders_in_smart_list,
+                reminders_cmds::reminder_tag_add,
+                reminders_cmds::reminder_tag_remove,
+                reminders_cmds::reminder_url_set,
+                reminders_cmds::reminder_early_alert_set,
+                reminders_cmds::reminder_section_create,
+                reminders_cmds::reminder_section_rename,
+                reminders_cmds::reminder_section_move,
+                drive_sync_folder,
+                drive_children,
+                drive_download,
+                drive_download_items,
+                drive_download_cancel,
+                drive_downloads_unfinished,
+                drive_download_forget,
+                drive_upload,
+                drive_create_folder,
+                drive_rename,
+                drive_delete,
+                drive_trash,
+                drive_recents,
+                storage_info,
+                drive_copy,
+                clipboard::clipboard_read,
+                clipboard::clipboard_paste,
+                drive_thumbnails,
+                drive_trash_out,
+                drive_upload_cancel,
+                drive_move,
+                drive_item,
+                reminder_set_done,
+                reminder_set_repeat,
+        ]
+    };
+}
+
 fn main() {
     // First, before any thread: how freed memory goes back to the system (#11).
     return_freed_memory();
@@ -7732,14 +7971,14 @@ fn main() {
     // Another program reading Reminders, Calendar or Notes (`--reminders-today`, cli.rs): the
     // answer from the library on disk, and this launch ends before anything else starts.
     // A create asked for wrongly is refused here too, before a Skykeep is started for it.
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = crate::cli::args().collect();
     if let Some(code) = cli::answer(&args).or_else(|| cli::refused(&args)) {
         std::process::exit(code);
     }
     // The uninstaller's last word (packaging/windows/installer-hooks.nsh): iCloud Drive no
     // longer a cloud folder in File Explorer. Nothing else is started.
     #[cfg(windows)]
-    if std::env::args().any(|a| a == "--forget-cloud-folders") {
+    if crate::cli::args().any(|a| a == "--forget-cloud-folders") {
         mount::forget_on_uninstall();
         return;
     }
@@ -8230,7 +8469,6 @@ fn main() {
             // its task died, and nothing waiting was sent all session.
             outbox::start(app.handle().clone());
             appearance::watch(app.handle().clone());
-            hour_cycle::watch(app.handle().clone());
             // The themes folder: every window told when a theme is added, removed or saved.
             themes::watch(app.handle());
             // Skykeep's own updates: how it was installed decides whether it updates itself.
@@ -8287,10 +8525,13 @@ fn main() {
                     // and Skykeep goes on; the hook runs before any catch, and unmounted both
                     // folders for each of those, the very request the catch was there to
                     // survive included.
-                    if std::thread::current().name() == Some("main") {
-                        mount::release();
-                    }
+                    // The report is written first (crash.rs, in `before`), and the folders
+                    // are given at most three seconds: a folder busy in the file manager is
+                    // detached rather than waited on, so the crash is never a hang.
                     before(info);
+                    if std::thread::current().name() == Some("main") {
+                        mount::release_within(std::time::Duration::from_secs(3));
+                    }
                 }));
             }
             app.manage(Occasions {
@@ -8339,7 +8580,7 @@ fn main() {
             if let Err(e) = build_tray(app) {
                 quiet!("no tray on this desktop, so closing the window quits: {e}");
             }
-            let launched: Vec<String> = std::env::args().collect();
+            let launched: Vec<String> = crate::cli::args().collect();
             let here = std::env::current_dir().unwrap_or_default();
             // Started to open a file, or for a quick capture: that window is what shows.
             if intake::arrived(app.handle(), &launched, &here, true) {
@@ -8367,279 +8608,7 @@ fn main() {
             photos::work(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            data_access::data_access_status,
-            data_access::data_access_ask,
-            account_refresh,
-            grants::pick_open,
-            grants::pick_save,
-            export::library_export_start,
-            export::library_export_cancel,
-            export::library_export_reveal,
-            outbox::outbox_status,
-            outbox::outbox_resend,
-            outbox::outbox_discard,
-            outbox::outbox_wake,
-            appearance::system_contrast,
-            appearance::system_accent,
-            appearance::system_single_click,
-            hour_cycle::system_hour_cycle,
-            hour_cycle::time_format_set,
-            themes::themes_read,
-            frost::frost_state,
-            frost::frost_choose,
-            themes::themes_stamp,
-            themes::themes_open,
-            appearance::window_theme,
-            appearance::window_zoom,
-            network_reach,
-            updates::update_status,
-            updates::update_check,
-            updates::update_apply,
-            updates::update_later,
-            updates::update_auto_set,
-            updates::update_typing,
-            apps::window_flushed,
-            auth_status,
-            auth_resume,
-            auth_sign_in,
-            auth_submit_code,
-            auth_two_factor_options,
-            auth_resend_code,
-            auth_request_code,
-            auth_send_sms,
-            auth_submit_sms_code,
-            auth_sign_out,
-            account_unsent,
-            download_record,
-            search_everything,
-            apps::app_open,
-            apps::settings_open,
-            launcher::launcher_summary,
-            apps::app_reveal,
-            intake::intake_pending,
-            backup::backup_status,
-            backup::backup_set,
-            backup::backup_set_shared,
-            backup::free_up_plan,
-            backup::free_up_start,
-            backup::free_up_stop,
-            backup::free_up_drive_plan,
-            backup::free_up_drive_start,
-            backup::backup_reveal,
-            intake::intake_capture_close,
-            intake::intake_open_main,
-            login::login_item_status,
-            settings::local_storage,
-            settings::local_storage_clear,
-            settings::alerts_shown,
-            mount::drive_kept,
-            mount::drive_keep,
-            login::login_item_set,
-            login::login_start_in_tray_set,
-            account_services,
-            account_info,
-            settings_get,
-            settings_set,
-            language_set,
-            sync_all,
-            sync_some,
-            sync_status,
-            calendar_sync,
-            calendar_events,
-            event_save,
-            event_alerts,
-            event_guests,
-            event_repeat,
-            calendar_set_default,
-            event_free,
-            event_delete,
-            calendar_create,
-            calendar_update,
-            calendar_delete,
-            calendar_list,
-            calendar_search,
-            calendar_subscriptions,
-            calendar_subscribe,
-            calendar_subscription_update,
-            calendar_unsubscribe,
-            dav::dav_accounts,
-            dav::dav_refresh,
-            dav::dav_remove,
-            dav::nextcloud_begin,
-            dav::nextcloud_reopen,
-            dav::nextcloud_finish,
-            dav::nextcloud_cancel,
-            dav::caldav_add,
-            calendar_subscription_refresh,
-            reminder_lists,
-            reminder_groups,
-            reminder_sections,
-            reminders_search,
-            reminder_counts,
-            reminders_in,
-            reminders_due_between,
-            reminder_create,
-            reminder_delete,
-            reminder_undelete,
-            reminders_completed_count,
-            reminder_clear_completed,
-            reminder_edit,
-            reminders_smart,
-            reminder_list_create,
-            reminder_list_rename,
-            reminder_list_delete,
-            reminder_list_colour,
-            reminder_list_sort,
-            reminder_reorder,
-            note_folders,
-            note_folder_create,
-            note_folder_rename,
-            note_folder_delete,
-            note_body,
-            note_row,
-            note_export_markdown,
-            note_runs,
-            note_table,
-            note_table_set_cell,
-            window_ready,
-            photos::photos_list,
-            photos::photos_counts,
-            photos::photos_albums,
-            photos::photos_in_album,
-            photos::photo_set_flag,
-            photos::photo_play,
-            mount::drive_folder_status,
-            mount::drive_folder_set,
-            mount::drive_folder_open,
-            mount::photos_folder_status,
-            mount::photos_folder_set,
-            mount::photos_folder_open,
-            photos::photo_video_turn,
-            photos::photo_video_zoom,
-            photos::photos_set_flag,
-            photos::photos_burst,
-            photos::photos_shared_albums,
-            photos::photos_library,
-            photos::photos_set_library,
-            photos::photos_unlock_hidden,
-            photos::photos_lock_hidden,
-            photos::photos_hello_available,
-            photos::photos_unlock_hidden_hello,
-            photos::photos_prepare,
-            photos::photos_index,
-            photos::photos_months,
-            photos::photos_page,
-            photos::photos_get,
-            photo_cache::photos_cache_status,
-            photo_cache::photos_cache_set,
-            video::video_base,
-            video::video_support,
-            window_tint,
-            window_fullscreen,
-            window_float,
-            window_float_possible,
-            photos::photos_upload,
-            photos::photos_upload_cancel,
-            photos::photos_album_create,
-            photos::photos_album_rename,
-            photos::photos_album_delete,
-            photos::photos_album_add,
-            photos::photos_album_remove,
-            photos::photo_set_text,
-            photos::photo_set_rating,
-            photos::photo_set_keywords,
-            photos::photo_open_map,
-            photos::photo_set_date,
-            photos::photos_search,
-            photos::photo_download,
-            photos::photo_copy,
-            note_table_add_row,
-            note_table_remove,
-            note_attachment_info,
-            note_pictures,
-            note_attachment_open,
-            diagnostics_save,
-            diagnostics_record_start,
-            diagnostics_record_stop,
-            diagnostics_record_status,
-            report_prepare,
-            report_save,
-            download_reveal,
-            note_paragraph,
-            note_save,
-            note_create,
-            note_delete,
-            note_move,
-            note_pin,
-            notes_in,
-            notes_search,
-            note_counts,
-            contacts_list,
-            contacts_get,
-            contact_save,
-            contact_lists,
-            contacts_export,
-            contacts_import,
-            contact_me,
-            contact_set_me,
-            contact_list_write,
-            contact_delete,
-            contacts_cmds::contact_addresses,
-            contacts_cmds::contact_address_edit,
-            contacts_merge::contacts_duplicates,
-            contacts_merge::contacts_merge,
-            contacts_merge::contacts_merge_undo,
-            notes_cmds::note_unlock,
-            notes_cmds::note_lock_hint,
-            notes_cmds::note_lock_forget,
-            notes_cmds::note_attach_file,
-            notes_cmds::note_attach_preview,
-            notes_cmds::note_attach_enabled,
-            reminders_cmds::reminder_detail,
-            reminders_cmds::reminder_more,
-            reminders_cmds::reminders_ending,
-            reminders_cmds::reminder_marks,
-            reminders_cmds::reminder_extras,
-            reminders_cmds::reminder_tags,
-            reminders_cmds::reminders_tagged,
-            reminders_cmds::reminder_smart_lists,
-            reminders_cmds::reminders_in_smart_list,
-            reminders_cmds::reminder_tag_add,
-            reminders_cmds::reminder_tag_remove,
-            reminders_cmds::reminder_url_set,
-            reminders_cmds::reminder_early_alert_set,
-            reminders_cmds::reminder_section_create,
-            reminders_cmds::reminder_section_rename,
-            reminders_cmds::reminder_section_move,
-            drive_sync_folder,
-            drive_children,
-            drive_download,
-            drive_download_items,
-            drive_download_cancel,
-            drive_downloads_unfinished,
-            drive_download_forget,
-            drive_upload,
-            drive_create_folder,
-            drive_rename,
-            drive_delete,
-            drive_trash,
-            drive_recents,
-            storage_info,
-            drive_duplicate,
-            drive_copy,
-            clipboard::clipboard_read,
-            clipboard::clipboard_paste,
-            drive_thumbnails,
-            drive_put_back,
-            drive_delete_forever,
-            drive_trash_out,
-            drive_upload_cancel,
-            drive_move,
-            drive_item,
-            reminder_set_done,
-            reminder_set_repeat,
-        ])
+        .invoke_handler(with_commands!(tauri::generate_handler))
         .build(context)
         .unwrap_or_else(|e| startup_guard::failed(&e))
         .run(|_app, event| {
@@ -8666,6 +8635,23 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    /// A contact's picture Apple no longer has, or one that cannot be drawn, is not asked for
+    /// again after every sync; one lost to the network or a lapsed session is.
+    #[test]
+    fn only_a_picture_gone_for_good_stops_being_asked_for() {
+        type Failure = Box<dyn std::error::Error + Send + Sync>;
+        let gone: Failure = Box::new(quince_icloud::Error::NotFound);
+        let unreadable: Failure = Box::new(super::Unreadable("bad bytes".into()));
+        let lapsed: Failure = Box::new(quince_icloud::Error::ReauthRequired);
+        let refused: Failure = Box::new(quince_icloud::Error::Protocol("401".into()));
+        let other: Failure = "that contact has no picture".into();
+        assert!(super::lasting_failure(gone.as_ref()));
+        assert!(super::lasting_failure(unreadable.as_ref()));
+        assert!(!super::lasting_failure(lapsed.as_ref()));
+        assert!(!super::lasting_failure(refused.as_ref()));
+        assert!(!super::lasting_failure(other.as_ref()));
+    }
 
     /// The timer's whole read of the calendar counts as done only when it did not fail: one
     /// lost to a network not up yet is asked again at the next tick, not an hour later.
@@ -9748,5 +9734,72 @@ mod start_tests {
         // named "glibc >= 2.39", which nothing provides, and Fedora and openSUSE refused it.
         assert!(rpm.contains(&"(glibc >= 2.39)".to_string()), "{rpm:?}");
         assert!(rpm.iter().any(|d| d.contains("libheif >= 1.17")), "{rpm:?}");
+    }
+}
+
+/// Every command's future, measured: the window starts each one on the main thread, and Tauri
+/// passes its future by value through several frames there before the runtime puts it on the
+/// heap, wrapping it twice on the way (each wrapper about doubles it). A 45 KB future was 275 KB
+/// by then, and on Windows' 1 MiB main stack the first sync after signing in overflowed it
+/// (#434, #444, #512). The main stack is 8 MiB on Windows now as on Linux and macOS
+/// (build.rs); this keeps the futures from growing back into it. A command over the limit
+/// boxes what it awaits that is heavy (as `refresh::run` does).
+#[cfg(test)]
+mod command_futures {
+    /// What a command answers with, sized: for an async command, its future.
+    trait Answer<Args> {
+        fn size(&self) -> usize;
+    }
+
+    macro_rules! arity {
+        ($($a:ident),*) => {
+            impl<F, R, $($a),*> Answer<($($a,)*)> for F
+            where
+                F: Fn($($a),*) -> R,
+            {
+                fn size(&self) -> usize {
+                    std::mem::size_of::<R>()
+                }
+            }
+        };
+    }
+    arity!();
+    arity!(A);
+    arity!(A, B);
+    arity!(A, B, C);
+    arity!(A, B, C, D);
+    arity!(A, B, C, D, E);
+    arity!(A, B, C, D, E, G);
+    arity!(A, B, C, D, E, G, H);
+    arity!(A, B, C, D, E, G, H, I);
+    arity!(A, B, C, D, E, G, H, I, J);
+    arity!(A, B, C, D, E, G, H, I, J, K);
+    arity!(A, B, C, D, E, G, H, I, J, K, L);
+
+    macro_rules! sizes {
+        ($($($part:ident)::+),* $(,)?) => {
+            vec![$((stringify!($($part)::+), Answer::size(&super::$($part)::+))),*]
+        };
+    }
+
+    /// Tokio's own line for a future too big to move around (it boxes larger ones as they
+    /// are spawned), far under what a start has to spare. The largest command is about 10 KB.
+    /// The sizes are the same in a test build as in a release one.
+    const LIMIT: usize = 16 * 1024;
+
+    #[test]
+    fn every_command_future_is_small() {
+        let mut all: Vec<(&str, usize)> = with_commands!(sizes);
+        all.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+        let over: Vec<String> = all
+            .iter()
+            .filter(|(_, size)| *size > LIMIT)
+            .map(|(name, size)| format!("{name}: {size} bytes"))
+            .collect();
+        assert!(
+            over.is_empty(),
+            "over {LIMIT} bytes: {over:?}; largest: {:?}",
+            &all[..all.len().min(5)]
+        );
     }
 }

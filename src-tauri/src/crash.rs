@@ -9,11 +9,9 @@
 //! where the report is. A panic in a run that hasn't come up also leaves a copy in the Skykeep
 //! folder in Downloads, which the bug form points at for a Skykeep that won't open. Settings › Save Diagnostic Report carries the latest few.
 //!
-//! A start that keeps failing is caught too: two in a row that never came up (no window, or
-//! gone within seconds of it) make the next a safe one, without the iCloud Drive and Photos
-//! folders, the parts of Skykeep that live inside the system's file manager, and on Windows with
-//! its windows drawn without the graphics card (`window`), so Skykeep opens and says what
-//! happened rather than crashing again. The start after that is a normal one.
+//! A run that ended without quitting, or never came up, is found by the next start, which keeps
+//! what the system recorded of that end beside the reports (win_events.rs, coredumps.rs). Every
+//! start is a full one: no reduced mode after a crash, which would only hide the cause.
 //!
 //! Nothing is sent anywhere. A panic's message can quote what it was working on (a file's name,
 //! say): the report stays on this computer until the person reads it and chooses to post it.
@@ -41,14 +39,8 @@ const STARTS: &str = "starts";
 /// A start this long past its first window is a start that came up.
 const UP_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Whether this run came up: its window stayed up `UP_AFTER`, or it quit (`came_up`).
-static UP: AtomicBool = AtomicBool::new(false);
-
 /// The folder in Downloads a report of a Skykeep that won't open goes to.
 const DOWNLOADS_FOLDER: &str = "Skykeep";
-
-/// Whether this run is a safe start (`begin`).
-static SAFE: AtomicBool = AtomicBool::new(false);
 
 /// Written as a run starts (the start's time, in seconds), removed as it quits (`ended`): found
 /// by the next start, the run before ended without quitting: a crash beyond the panic hook, in
@@ -72,15 +64,19 @@ pub fn install() {
             .unwrap_or_default();
         let text = report(thread, &message, &place);
         let saved = save(&text);
-        // A run that hasn't come up is a Skykeep that won't open: its report goes where the
-        // person will find it, too (the bug form says where).
-        let shown = if UP.load(Ordering::SeqCst) {
-            None
-        } else {
+        // A start that failed — a panic on the main thread before the first window — is a
+        // Skykeep that won't open: its report goes where the person will find it too (the bug
+        // form says where). A panic elsewhere is caught (a command, a Drive folder request)
+        // or ends its own thread, and Skykeep goes on: it is not one, and the copy that said
+        // "Skykeep couldn't start" was untrue.
+        let failed_start = thread == "main" && !STARTED.load(Ordering::SeqCst);
+        let shown = if failed_start {
             save_to_downloads(&text)
+        } else {
+            None
         };
         before(info);
-        if thread == "main" && !STARTED.load(Ordering::SeqCst) {
+        if failed_start {
             startup_guard_said(&message, &place, shown.as_deref().or(saved.as_deref()));
         }
     }));
@@ -92,7 +88,7 @@ pub fn settle(dir: &Path) {
 }
 
 /// This start counted, in the primary Skykeep only (a second launch handed to the running one
-/// never reaches here). Two before it that never came up make this a safe start, said once.
+/// never reaches here): the next start can tell whether this one came up.
 pub fn begin() {
     let Some(dir) = folder() else { return };
     let path = dir.join(STARTS);
@@ -100,10 +96,7 @@ pub fn begin() {
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
-    let safe = safe_after(before);
-    SAFE.store(safe, Ordering::SeqCst);
-    // A safe start counts afresh: the one after it is a normal start, whatever this one does.
-    let next = if safe { 0 } else { before.saturating_add(1) };
+    let next = before.saturating_add(1);
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(&path, next.to_string());
     // The run before ended uncleanly if it never came up, or never quit.
@@ -113,8 +106,18 @@ pub fn begin() {
         .map(|s| s.trim().parse::<i64>().unwrap_or(0));
     let _ = UNCLEAN_SINCE.set(unclean_since(before, since));
     let _ = std::fs::write(&running, jiff::Timestamp::now().as_second().to_string());
-    if safe {
-        crate::startup_guard::safe_start(&dir);
+    forget_safe_start();
+}
+
+/// The WebView2 folder 0.1.57 and 0.1.58 made for a start after two that failed, with the
+/// graphics card off; Skykeep has no such start now, so the folder goes.
+fn forget_safe_start() {
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dir = std::path::PathBuf::from(local)
+            .join("io.github.yashwanthkamireddi.Skykeep")
+            .join("EBWebView-safe");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -150,43 +153,6 @@ pub fn ended() {
     }
 }
 
-/// Whether a start after `failed` starts in a row that never came up is a safe one.
-fn safe_after(failed: u32) -> bool {
-    failed >= 2
-}
-
-/// Every window of a safe start on Windows drawn without the graphics card. A WebView2 that
-/// dies on a graphics driver ends the process natively, beyond any panic report, on every start
-/// alike; without the GPU it draws in software and stays up. Every window of the run gets the
-/// same arguments, and a data folder of its own: WebView2 refuses windows that ask for different
-/// arguments over one folder. That folder starts empty, so this one run shows the interface's
-/// first-run state (the library, the session and the settings kept by the app are untouched).
-pub fn window<'a, M: tauri::Manager<tauri::Wry>>(
-    builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, M>,
-    app: &tauri::AppHandle,
-) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, M> {
-    #[cfg(windows)]
-    if safe() {
-        use tauri::Manager;
-        let builder = builder.additional_browser_args(
-            // wry's own defaults, which these arguments replace, then the GPU off.
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-             --disable-gpu --disable-gpu-compositing",
-        );
-        return match app.path().app_local_data_dir() {
-            Ok(dir) => builder.data_directory(dir.join("EBWebView-safe")),
-            Err(_) => builder,
-        };
-    }
-    let _ = app;
-    builder
-}
-
-/// Whether this run is a safe start: the folders stay down (mount.rs).
-pub fn safe() -> bool {
-    SAFE.load(Ordering::SeqCst)
-}
-
 /// The first window is up: a panic from here on is not a failed start, and once it has stayed
 /// up a little the start counts as one that came up.
 pub fn started() {
@@ -203,7 +169,6 @@ pub fn started() {
 
 /// Skykeep quit by the person (or came up): no start in a row is failing.
 pub fn came_up() {
-    UP.store(true, Ordering::SeqCst);
     if let Some(dir) = folder() {
         let _ = std::fs::remove_file(dir.join(STARTS));
     }
@@ -262,12 +227,26 @@ fn save(text: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Downloads where the system names none: on Linux the folder is read from
+/// `~/.config/user-dirs.dirs`, which a minimal desktop (Hyprland, sway without
+/// xdg-user-dirs) never writes, and every save to Downloads failed there. A Snap's `$HOME` is
+/// its own folder, so the person's real one (`SNAP_REAL_HOME`) is used. Made when it is used.
+pub fn downloads_fallback() -> Option<PathBuf> {
+    std::env::var_os("SNAP_REAL_HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .map(|home| home.join("Downloads"))
+}
+
 /// A copy of a report in the Skykeep folder in Downloads, for a Skykeep that won't open: the one
 /// file the bug form asks for then. The home folder and the user's name are taken out (plain
 /// replacements: this runs inside a panic, where nothing may panic again); a file's name that the
 /// panic's message quotes is not, so the file says to read it first. Answers where.
 fn save_to_downloads(text: &str) -> Option<PathBuf> {
-    let dir = dirs::download_dir()?.join(DOWNLOADS_FOLDER);
+    let dir = dirs::download_dir()
+        .or_else(downloads_fallback)?
+        .join(DOWNLOADS_FOLDER);
     std::fs::create_dir_all(&dir).ok()?;
     let at = jiff::Timestamp::now();
     let path = dir.join(format!(
@@ -381,14 +360,6 @@ mod tests {
         assert_eq!(message(owned.as_ref()), "formatted 3");
         let other: Box<dyn std::any::Any + Send> = Box::new(7_u8);
         assert_eq!(message(other.as_ref()), "a panic without a message");
-    }
-
-    #[test]
-    fn the_third_start_after_two_that_never_came_up_is_a_safe_one() {
-        assert!(!safe_after(0));
-        assert!(!safe_after(1));
-        assert!(safe_after(2));
-        assert!(safe_after(9));
     }
 
     #[test]
