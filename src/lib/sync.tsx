@@ -449,9 +449,6 @@ function arrivingOf({ report, syncing, error }: SyncState, service: string): boo
   return syncing || report === null;
 }
 
-/** Said while Apple prepares a library, where the pass did not say it in its own words. */
-const PREPARING = "Apple is still preparing your photo library. It will appear here when it's ready.";
-
 /** One service as an app shows it: whether it is being fetched, and how it last went. */
 type ServiceState = {
   /** Being fetched now — on its own, or as part of a whole-account pass it has not landed from. */
@@ -492,7 +489,8 @@ function serviceStateOf(
   const mine = report?.services.find((s) => s.service === service);
   const lastSyncedAt = mine?.lastSyncedAt ?? null;
   const landed = passStartedAt !== null && lastSyncedAt !== null && lastSyncedAt >= passStartedAt;
-  const preparing = mine?.outcome === "preparing" ? (mine.detail ?? PREPARING) : null;
+  // Said in Apple's own words where the pass brought them, and in ours where it did not.
+  const preparing = mine?.outcome === "preparing" ? (mine.detail ?? t("sync.photosPreparing")) : null;
   const working =
     updating.includes(service) ||
     (syncing && !landed && mine?.outcome !== "unavailable" && mine?.outcome !== "paused" && !preparing);
