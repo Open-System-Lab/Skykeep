@@ -882,8 +882,6 @@ export function CalendarView() {
         setError(messageOf(e));
         readNow.current().catch(() => {});
         return false;
-      } finally {
-        release();
       }
     },
     [hold]

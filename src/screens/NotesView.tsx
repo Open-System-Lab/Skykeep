@@ -592,7 +592,6 @@ export function NotesView() {
         readNow.current().catch(() => {});
         return false;
       } finally {
-        release();
         setBusy(false);
       }
     },
