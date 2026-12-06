@@ -224,6 +224,29 @@ textarea.note-title::placeholder { color: var(--text-3); }
 }
 /* A folder row: the folder, and its ⋯ on hover, as Notes on icloud.com draws it. */
 .notes-folder-row { position: relative; display: flex; align-items: center; }
+/* The fold's chevron — a button of its own, outside the row's — or the spacer that holds its
+   column, so every folder's name starts in the same place whether or not it has children. */
+.notes-folder-twisty {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-field);
+  background: none;
+  color: var(--text-3);
+  cursor: default;
+}
+.notes-folder-twisty:focus-visible { outline: var(--focus-ring); outline-offset: -1px; }
+.notes-folder-twisty[aria-expanded="true"] svg { transform: rotate(90deg); }
+button.notes-folder-twisty:hover { background: var(--fill); color: var(--text); }
+/* The row's highlight runs under the chevron too: one block across the row, not two. */
+.notes-folder-row:is(:hover, .is-menu) > .notes-folder-twisty { background: var(--fill-hover); }
+.notes-folder-row:has(> .source-row[aria-current="true"]) > .notes-folder-twisty { background: var(--fill-selected); }
+:root[data-selection="accent"] .notes-folder-row:has(> .source-row[aria-current="true"]) > .notes-folder-twisty { background: var(--accent-fill); }
 /* A note as iCloud keeps it, from its own runs. Sizes: title 24,
    heading 19, subheading 16, body 15. */
 .note-read { cursor: text; outline: none; }

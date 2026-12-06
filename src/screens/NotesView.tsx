@@ -8,7 +8,7 @@ import { SearchField } from "../components/SearchField";
 import { PaneTitle } from "../components/PaneTitle";
 import { Unsent, Waiting } from "../components/Unsent";
 import { useOutbox } from "../lib/outbox";
-import { ArrowDownUp, ChevronLeft, Folder, FolderOpen, FolderPlus, ListChecks, LockKeyhole, LockKeyholeOpen, Paperclip, Pin, PinOff, Share, SquarePen, Trash2, Users } from "lucide-react";
+import { ArrowDownUp, ChevronLeft, ChevronRight, Folder, FolderOpen, FolderPlus, ListChecks, LockKeyhole, LockKeyholeOpen, Paperclip, Pin, PinOff, Share, SquarePen, Trash2, Users } from "lucide-react";
 import { pickOpen, pickSave } from "../lib/pick";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { DEFAULT_ORDER, editorDate, groupNotes, listDate, mergeEdits, splitTitle, type NoteOrder, type Section } from "./notes/model";
@@ -85,6 +85,24 @@ function keepFoldersWidth(w: number) {
     window.localStorage.setItem(FOLDERS_KEY, String(w));
   } catch {
     /* a width not kept is only a width not kept */
+  }
+}
+const COLLAPSED_KEY = "quince.notes.collapsedFolders";
+/** The folders whose subtrees are folded away, by guid, so a rename or a move cannot unfold
+ *  them. Nothing stored is nothing folded: the first visit shows every folder. */
+function keptCollapsed(): Set<string> {
+  try {
+    const raw: unknown = JSON.parse(window.localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((g): g is string => typeof g === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+function keepCollapsed(folded: Set<string>) {
+  try {
+    window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...folded]));
+  } catch {
+    /* a fold not kept is only a fold not kept */
   }
 }
 /** The width that shows every folder's whole name: the widest name's own text, as it would run
@@ -1556,6 +1574,54 @@ export function NotesView() {
   const foundWords = useMemo(() => (seeking ? queryWords(sought) : []), [seeking, sought]);
   /** The folders as nested, worked out when they change rather than on every key typed. */
   const nested = useMemo(() => nestFolders(folders), [folders]);
+  /** Which subtrees are folded away, by guid: kept across a restart, all open the first visit. */
+  const [folded, setFolded] = useState<Set<string>>(keptCollapsed);
+  const fold = useCallback((guid: string) => {
+    setFolded((prev) => {
+      const next = new Set(prev);
+      if (next.has(guid)) next.delete(guid);
+      else next.add(guid);
+      keepCollapsed(next);
+      return next;
+    });
+  }, []);
+  /** Every folder's children, for the chevron a parent shows and the fold it toggles. */
+  const childrenOf = useMemo(() => {
+    const known = new Set(folders.map((f) => f.guid));
+    const out = new Map<string, NoteFolder[]>();
+    for (const f of folders) {
+      if (!f.parentGuid || !known.has(f.parentGuid)) continue;
+      out.set(f.parentGuid, [...(out.get(f.parentGuid) ?? []), f]);
+    }
+    return out;
+  }, [folders]);
+  /** The ancestors of the folder on screen (and of the one being renamed): their subtrees stay
+   *  open, so the highlight and the note list never point at a folder the column hides. */
+  const keptOpen = useMemo(() => {
+    const byGuid = new Map<string, NoteFolder>(folders.map((f): [string, NoteFolder] => [f.guid, f]));
+    const open = new Set<string>();
+    for (const start of [folder, renamingFolder ?? ""]) {
+      let at = byGuid.get(start);
+      while (at?.parentGuid && !open.has(at.parentGuid)) {
+        open.add(at.parentGuid);
+        at = byGuid.get(at.parentGuid);
+      }
+    }
+    return open;
+  }, [folders, folder, renamingFolder]);
+  /** Every folder under a folded one: kept off the column. */
+  const hidden = useMemo(() => {
+    const out = new Set<string>();
+    const walk = (guid: string) => {
+      for (const child of childrenOf.get(guid) ?? []) {
+        if (out.has(child.guid)) continue;
+        out.add(child.guid);
+        walk(child.guid);
+      }
+    };
+    for (const guid of folded) if (!keptOpen.has(guid)) walk(guid);
+    return out;
+  }, [childrenOf, folded, keptOpen]);
   /** The folders a note can move to, for the bar's folder menu and the row's Move to Folder. */
   const moveOptions = useMemo(
     () => [
@@ -1684,35 +1750,56 @@ export function NotesView() {
         }}
       />
       <aside className="notes-folders" aria-label={t("notes.foldersAria")} ref={foldersRef}>
-        <button className="source-row notes-folder" aria-current={folder === ALL} onClick={() => setFolder(ALL)}>
-          <FolderOpen className="notes-folder-glyph" size={16} strokeWidth={2} aria-hidden="true" />
-          <span className="source-name notes-folder-name">{t("notes.allICloud")}</span>
-          <span className="count notes-folder-count">{counts.all || ""}</span>
-        </button>
+        <div className="notes-folder-row">
+          <span className="notes-folder-twisty" aria-hidden="true" />
+          <button className="source-row notes-folder" aria-current={folder === ALL} onClick={() => setFolder(ALL)}>
+            <FolderOpen className="notes-folder-glyph" size={16} strokeWidth={2} aria-hidden="true" />
+            <span className="source-name notes-folder-name">{t("notes.allICloud")}</span>
+            <span className="count notes-folder-count">{counts.all || ""}</span>
+          </button>
+        </div>
         {nested
-          .filter(({ folder: f }) => f.guid !== TRASH_FOLDER)
+          .filter(({ folder: f }) => f.guid !== TRASH_FOLDER && !hidden.has(f.guid))
           .map(({ folder: f, depth }) => {
             // Apple's own "Notes" folder cannot be renamed or deleted; a folder someone else
             // shares is read-only here.
             const own = f.guid !== DEFAULT_FOLDER && f.sharedBy == null;
             const sharedAs = f.sharedBy == null ? null : f.sharedBy ? t("notes.sharedBy", { name: f.sharedBy }) : t("notes.sharedWithYou");
+            // A parent folds its subtree away; a folder with none only holds the column's
+            // alignment. Pinned open by the folder on screen, it cannot be folded at all.
+            const pinned = keptOpen.has(f.guid);
+            const isOpen = !folded.has(f.guid) || pinned;
+            const twisty = childrenOf.has(f.guid) ? (
+              <button
+                className="notes-folder-twisty"
+                aria-expanded={isOpen}
+                aria-label={t(isOpen ? "notes.collapseFolder" : "notes.expandFolder", { name: f.title })}
+                onClick={() => { if (!pinned) fold(f.guid); }}
+              >
+                <ChevronRight size={14} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="notes-folder-twisty" aria-hidden="true" />
+            );
             if (renamingFolder === f.guid) {
               return (
-                <input
-                  key={f.guid}
-                  className="field notes-folder-rename"
-                  defaultValue={f.title}
-                  aria-label={t("notes.renameNamed", { name: f.title })}
-                  autoFocus
-                  onFocus={(e) => e.currentTarget.select()}
-                  onBlur={(e) => void renameFolder(f, e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (imeComposing(e)) return;
-                    if (e.key === "Enter") e.currentTarget.blur();
-                    if (e.key === "Escape") { e.currentTarget.value = f.title; e.currentTarget.blur(); }
-                  }}
-                  style={depth > 0 ? { paddingLeft: `${8 + depth * 16}px` } : undefined}
-                />
+                <div key={f.guid} className="notes-folder-row">
+                  {twisty}
+                  <input
+                    className="field notes-folder-rename"
+                    defaultValue={f.title}
+                    aria-label={t("notes.renameNamed", { name: f.title })}
+                    autoFocus
+                    onFocus={(e) => e.currentTarget.select()}
+                    onBlur={(e) => void renameFolder(f, e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (imeComposing(e)) return;
+                      if (e.key === "Enter") e.currentTarget.blur();
+                      if (e.key === "Escape") { e.currentTarget.value = f.title; e.currentTarget.blur(); }
+                    }}
+                    style={{ flex: 1, minWidth: 0, ...(depth > 0 ? { paddingLeft: `${8 + depth * 16}px` } : {}) }}
+                  />
+                </div>
               );
             }
             const openMenu = (x: number, y: number, alignRight: boolean) =>
@@ -1726,6 +1813,7 @@ export function NotesView() {
                   if (own) openMenu(e.clientX, e.clientY, false);
                 }}
               >
+                {twisty}
                 <button
                   className="source-row notes-folder"
                   aria-current={folder === f.guid}
@@ -1757,15 +1845,32 @@ export function NotesView() {
             );
           })}
         {folders.some((f) => f.guid === TRASH_FOLDER) && (
-          <button
-            className="source-row notes-folder"
-            aria-current={folder === TRASH_FOLDER}
-            onClick={() => setFolder(TRASH_FOLDER)}
-          >
-            <Trash2 className="notes-folder-glyph" size={16} strokeWidth={2} aria-hidden="true" />
-            <span className="source-name notes-folder-name">{t("notes.recentlyDeleted")}</span>
-            <span className="count notes-folder-count">{counts.per.get(TRASH_FOLDER) || ""}</span>
-          </button>
+          <div className="notes-folder-row">
+            {childrenOf.has(TRASH_FOLDER) ? (
+              <button
+                className="notes-folder-twisty"
+                aria-expanded={!folded.has(TRASH_FOLDER) || keptOpen.has(TRASH_FOLDER)}
+                aria-label={t(
+                  !folded.has(TRASH_FOLDER) || keptOpen.has(TRASH_FOLDER) ? "notes.collapseFolder" : "notes.expandFolder",
+                  { name: t("notes.recentlyDeleted") },
+                )}
+                onClick={() => { if (!keptOpen.has(TRASH_FOLDER)) fold(TRASH_FOLDER); }}
+              >
+                <ChevronRight size={14} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="notes-folder-twisty" aria-hidden="true" />
+            )}
+            <button
+              className="source-row notes-folder"
+              aria-current={folder === TRASH_FOLDER}
+              onClick={() => setFolder(TRASH_FOLDER)}
+            >
+              <Trash2 className="notes-folder-glyph" size={16} strokeWidth={2} aria-hidden="true" />
+              <span className="source-name notes-folder-name">{t("notes.recentlyDeleted")}</span>
+              <span className="count notes-folder-count">{counts.per.get(TRASH_FOLDER) || ""}</span>
+            </button>
+          </div>
         )}
         <button className="side-add" onClick={() => void newFolder(null)}>
           <FolderPlus size={15} strokeWidth={2} aria-hidden="true" />
