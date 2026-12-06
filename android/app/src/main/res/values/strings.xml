@@ -374,6 +374,8 @@
     <!-- TalkBack: the menu button of one file or folder; %1$s is its name. -->
     <string name="drive_more_for">More for %1$s</string>
     <string name="drive_name">Name</string>
+    <string name="drive_folders">Folders</string>
+    <string name="drive_files">Files</string>
 
     <!-- Photos, Send to iPhone and updates -->
     <!-- Photos -->

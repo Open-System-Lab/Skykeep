@@ -235,18 +235,30 @@ fun DrivePage(engine: AccountInterface) {
         )
       }
       if (shown.isEmpty() && pending.isEmpty() && !loaded && query.isBlank()) item(key = "loading") { Loading() }
-      if (shown.isNotEmpty() || pending.isNotEmpty()) item(key = "items") {
-        GroupCard(pending.map { null to it } + shown.map { it to it.name }, inset = 62, modifier = Modifier.padding(horizontal = Space.page)) { (item, name) ->
-          if (item == null) UploadingRow(name)
-          else DriveRow(
-            item,
-            onOpen = { open(item) },
-            onRename = { naming = item },
-            onDelete = {
-              items = items.filter { it.id != item.id }
-              change(context.getString(R.string.drive_delete_failed, item.name)) { engine.driveDelete(item.id) }
-            },
-          )
+      val folders = shown.filter { it.folder }
+      val files = shown.filterNot { it.folder }
+      val row: @Composable (Pair<DItem?, String>) -> Unit = { (item, name) ->
+        if (item == null) UploadingRow(name)
+        else DriveRow(
+          item,
+          onOpen = { open(item) },
+          onRename = { naming = item },
+          onDelete = {
+            items = items.filter { it.id != item.id }
+            change(context.getString(R.string.drive_delete_failed, item.name)) { engine.driveDelete(item.id) }
+          },
+        )
+      }
+      if (pending.isNotEmpty() || folders.isNotEmpty()) {
+        item(key = "h-folders") { SectionLabel(stringResource(R.string.drive_folders), Modifier.padding(horizontal = Space.page)) }
+        item(key = "folders") {
+          GroupCard(pending.map { null to it } + folders.map { it to it.name }, inset = 62, modifier = Modifier.padding(horizontal = Space.page), row = row)
+        }
+      }
+      if (files.isNotEmpty()) {
+        item(key = "h-files") { SectionLabel(stringResource(R.string.drive_files), Modifier.padding(horizontal = Space.page)) }
+        item(key = "files") {
+          GroupCard(files.map { it to it.name }, inset = 62, modifier = Modifier.padding(horizontal = Space.page), row = row)
         }
       }
     }

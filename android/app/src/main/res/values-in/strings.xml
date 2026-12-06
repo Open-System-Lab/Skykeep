@@ -315,6 +315,8 @@
     <string name="drive_storage_used">Terpakai %1$s dari %2$s</string>
     <string name="drive_more_for">Lainnya untuk “%1$s”</string>
     <string name="drive_name">Nama</string>
+    <string name="drive_folders">Folder</string>
+    <string name="drive_files">File</string>
 
     <!-- Photos, Send to iPhone and updates -->
     <string name="photos_library">Pustaka</string>

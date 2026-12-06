@@ -315,6 +315,8 @@
     <string name="drive_storage_used">已使用 %1$s（共 %2$s）</string>
     <string name="drive_more_for">「%1$s」的更多選項</string>
     <string name="drive_name">名稱</string>
+    <string name="drive_folders">檔案夾</string>
+    <string name="drive_files">檔案</string>
 
     <!-- Photos, Send to iPhone and updates -->
     <string name="photos_library">圖庫</string>
