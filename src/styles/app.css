@@ -1975,6 +1975,21 @@
   padding: var(--source-pad);
 }
 .dx-glyph { flex: none; color: var(--accent-strong); }
+/* The folder list under iCloud Drive: a chevron over each row that has children, opening them
+   in place — the row's name opens the folder. One indent per level, as a tree draws them. */
+.dx-node { position: relative; }
+.dx-node > .source-row { padding-left: 24px; }
+.dx-twisty {
+  position: absolute; left: 0; top: 0; z-index: 1;
+  display: grid; place-items: center;
+  width: 24px; height: var(--h-row);
+  padding: 0; border: 0; background: none;
+  color: var(--text-3); cursor: default;
+}
+.dx-twisty:hover { color: var(--text); }
+.dx-twisty:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--r-row); }
+.dx-twisty[aria-expanded="true"] .dx-chevron { transform: rotate(90deg); }
+.dx-kids { display: flex; flex-direction: column; gap: 1px; padding-left: 14px; }
 .dx-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .dx-main > * { flex: 1; min-height: 0; }
 @media (max-width: 720px) {
