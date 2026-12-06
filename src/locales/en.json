@@ -1662,6 +1662,8 @@
     "someNotCopied": "{count} of {total} items could not be copied: {reason}",
     "icloudDrive": "iCloud Drive",
     "recentlyDeleted": "Recently Deleted",
+    "expandFolder": "Expand {name}",
+    "collapseFolder": "Collapse {name}",
     "folderPath": "Folder path",
     "destinationFolder": "Destination folder",
     "alreadyHereOne": "“{name}” is already in this folder",

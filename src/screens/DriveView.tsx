@@ -39,7 +39,7 @@ import { Picker } from "../components/Picker";
 import { RowMenu } from "../components/RowMenu";
 import { dateLocale, dateText, timeText } from "../lib/when";
 import { useHourCycle, withHourCycle } from "../lib/hourCycle";
-import { Clock, Cloud, Trash2 } from "lucide-react";
+import { ChevronRight, Clock, Cloud, Folder, Trash2 } from "lucide-react";
 import { reveal, useReveal } from "../lib/reveal";
 import { SearchField } from "../components/SearchField";
 import { keepSame } from "../lib/same";
@@ -1985,6 +1985,82 @@ export function DriveView() {
   }, [here.id]);
 
   /**
+   * The sidebar's folder list, under iCloud Drive: the folder's subfolders as children, each
+   * row that has children carrying a chevron that opens them here, in place — only the row's
+   * name opens the folder, and the folder open, and the way to it, keep their children
+   * showing for as long as the session runs.
+   */
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([DRIVE_ROOT]));
+  /** Each folder's subfolders, read from the same local listing the grid reads — never the network. */
+  const [kids, setKids] = useState<Record<string, DriveItem[]>>({});
+  const asked = useRef<Set<string>>(new Set());
+  /** One stored read per folder, and only for the folders whose rows are on screen. */
+  const ask = (id: string) => {
+    if (id === here.id || asked.current.has(id)) return;
+    asked.current.add(id);
+    void api.driveChildren(id).then(
+      (list) => setKids((k) => ({ ...k, [id]: Array.isArray(list) ? list : [] })),
+      () => setKids((k) => ({ ...k, [id]: [] })),
+    );
+  };
+  /** The folder open shows the grid's own rows; every other folder, the listing read for it. */
+  const foldersOf = (id: string): DriveItem[] => (id === here.id ? items : kids[id] ?? []).filter(isContainer);
+  // The folder on screen is kept here too, so stepping out of it does not leave its row
+  // without children for a moment while the listing is read again.
+  useEffect(() => {
+    setKids((k) => (k[here.id] === items ? k : { ...k, [here.id]: items }));
+  }, [here.id, items]);
+  // The folder open, and every folder on the way to it, stays open — so a folder gone back
+  // to has its subtree where it was left.
+  useEffect(() => {
+    setExpanded((was) => {
+      let next: Set<string> | null = null;
+      for (const c of trail) if (!was.has(c.id)) (next ??= new Set(was)).add(c.id);
+      return next ?? was;
+    });
+  }, [trail]);
+  const toggle = (id: string) =>
+    setExpanded((was) => {
+      const next = new Set(was);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  /** One row per folder: its name opens it; its chevron, where it has children, opens them here. */
+  const treeRows = (parent: string): React.ReactNode[] => {
+    ask(parent);
+    return foldersOf(parent).map((f) => {
+      const id = f.drivewsid;
+      const sub = foldersOf(id);
+      ask(id);
+      const open = expanded.has(id);
+      const name = driveName(f);
+      return (
+        <div key={id} className="dx-node">
+          {sub.length > 0 && (
+            <button
+              className="dx-twisty"
+              aria-label={t(open ? "drive.collapseFolder" : "drive.expandFolder", { name })}
+              aria-expanded={open}
+              onClick={() => toggle(id)}
+            >
+              <ChevronRight className="dx-chevron" size={12} strokeWidth={2.4} aria-hidden="true" />
+            </button>
+          )}
+          <button className="source-row" aria-current={here.id === id} onClick={() => setTrail((tr) => [...tr, { id, name }])}>
+            <Folder className="dx-glyph" size={16} strokeWidth={1.8} aria-hidden="true" />
+            <span className="source-name">{name}</span>
+          </button>
+          {open && sub.length > 0 && (
+            <div className="dx-kids" role="group" aria-label={name}>
+              {treeRows(id)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
+  /**
    * Drive's own sidebar, as Finder's: iCloud Drive, Recents and Recently Deleted, the account
    * and how fresh Drive is at its foot — as every app's window has (ARCHITECTURE.md, Desktop
    * shell).
@@ -1992,10 +2068,39 @@ export function DriveView() {
   const frame = (pane: React.ReactNode) => (
     <div className="dx">
       <aside className="dx-side" aria-label={t("drive.title")}>
-        <button className="source-row" aria-current={!inTrash && !inRecents} onClick={() => { setInTrash(false); setInRecents(false); }}>
-          <Cloud className="dx-glyph" size={16} strokeWidth={1.8} aria-hidden="true" />
-          <span className="source-name">{t("drive.icloudDrive")}</span>
-        </button>
+        {/* iCloud Drive is the head of the folder list: its chevron opens the folders under it
+            here, and the row itself goes on as it did. In Recents and Recently Deleted there
+            is no folder list to show. */}
+        {inTrash || inRecents ? (
+          <div className="dx-node">
+            <button className="source-row" aria-current={!inTrash && !inRecents} onClick={() => { setInTrash(false); setInRecents(false); }}>
+              <Cloud className="dx-glyph" size={16} strokeWidth={1.8} aria-hidden="true" />
+              <span className="source-name">{t("drive.icloudDrive")}</span>
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="dx-node">
+              <button
+                className="dx-twisty"
+                aria-label={t(expanded.has(DRIVE_ROOT) ? "drive.collapseFolder" : "drive.expandFolder", { name: t("drive.icloudDrive") })}
+                aria-expanded={expanded.has(DRIVE_ROOT)}
+                onClick={() => toggle(DRIVE_ROOT)}
+              >
+                <ChevronRight className="dx-chevron" size={12} strokeWidth={2.4} aria-hidden="true" />
+              </button>
+              <button className="source-row" aria-current={here.id === DRIVE_ROOT} onClick={() => { setInTrash(false); setInRecents(false); }}>
+                <Cloud className="dx-glyph" size={16} strokeWidth={1.8} aria-hidden="true" />
+                <span className="source-name">{t("drive.icloudDrive")}</span>
+              </button>
+            </div>
+            {expanded.has(DRIVE_ROOT) && (
+              <div className="dx-kids" role="group" aria-label={t("drive.icloudDrive")}>
+                {treeRows(DRIVE_ROOT)}
+              </div>
+            )}
+          </>
+        )}
         <button className="source-row" aria-current={inRecents} onClick={() => { setInTrash(false); setInRecents(true); }}>
           <Clock className="dx-glyph" size={16} strokeWidth={1.8} aria-hidden="true" />
           <span className="source-name">{t("drive.recents")}</span>
