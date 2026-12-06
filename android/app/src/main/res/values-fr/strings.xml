@@ -325,6 +325,8 @@
     <string name="drive_storage_used">%1$s utilisés sur %2$s</string>
     <string name="drive_more_for">Plus pour « %1$s »</string>
     <string name="drive_name">Nom</string>
+    <string name="drive_folders">Dossiers</string>
+    <string name="drive_files">Fichiers</string>
 
     <!-- Photos, Send to iPhone and updates -->
     <string name="photos_library">Photothèque</string>
